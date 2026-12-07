@@ -1,0 +1,13 @@
+/target/
+/dist/
+/release-assets/
+/smoke-out/
+/demo-frames/
+models/*.tzf
+models/*.onnx
+models/*.gz
+*.wav
+*.log
+*.tmp
+.DS_Store
+Thumbs.db

@@ -1,0 +1,74 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/dictator-protocol",
+    "crates/dictator-core",
+    "crates/dictator-hud",
+    "crates/dictator-app",
+    "crates/tinyasr-cli",
+]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+
+[workspace.dependencies]
+tinyasr = { git = "https://github.com/dkaraush/tinyasr.git", rev = "fd5849b" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+cpal = "0.15"
+ringbuf = "0.4"
+flate2 = "1"
+tiny-skia = "0.11"
+fontdue = "0.9"
+tray-icon = "0.21"
+log = "0.4"
+simplelog = "0.12"
+windows = { version = "0.58", features = [
+    "Foundation",
+    "Foundation_Numerics",
+    "Graphics_DirectX",
+    "Graphics_Effects",
+    "System",
+    "UI_Composition",
+    "UI_Composition_Desktop",
+    "UI_ViewManagement",
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_HiDpi",
+    "Win32_System_Com",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Variant",
+    "Win32_System_WinRT",
+    "Win32_System_WinRT_Composition",
+    "Win32_System_WinRT_Graphics_Direct2D",
+    "Win32_Security",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_Media_Multimedia",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Controls",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_Networking_WinHttp",
+    "implement",
+] }
+windows-core = "0.58"
+dictator-protocol = { path = "crates/dictator-protocol" }
+dictator-core = { path = "crates/dictator-core" }
+dictator-hud = { path = "crates/dictator-hud" }

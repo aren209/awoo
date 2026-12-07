@@ -1,0 +1,16 @@
+[package]
+name = "dictator-core"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+dictator-protocol = { workspace = true }
+tinyasr = { workspace = true }
+cpal = { workspace = true }
+ringbuf = { workspace = true }
+flate2 = { workspace = true }
+toml = { workspace = true }
+serde = { workspace = true }
+log = { workspace = true }
+windows = { workspace = true }
+windows-core = { workspace = true }

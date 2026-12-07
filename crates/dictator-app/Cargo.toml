@@ -1,0 +1,18 @@
+[package]
+name = "dictator-app"
+version = "1.0.0"
+edition = "2021"
+
+[[bin]]
+name = "awoo"
+path = "src/main.rs"
+
+[dependencies]
+dictator-protocol = { workspace = true }
+dictator-core = { workspace = true }
+dictator-hud = { workspace = true }
+flate2 = { workspace = true }
+tray-icon = { workspace = true }
+log = { workspace = true }
+simplelog = { workspace = true }
+windows = { workspace = true }
