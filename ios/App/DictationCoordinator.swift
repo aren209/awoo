@@ -381,7 +381,7 @@ public final class DictationCoordinator: ObservableObject {
                 let finished = try await asr.finish()
                 let text = finished.text.trimmingCharacters(in: .whitespacesAndNewlines)
 
-                if let lang = finished.detectedLang, !lang.isEmpty {
+                if let lang = finished.lang, !lang.isEmpty {
                     settings.lastDetectedLang = lang
                 }
 
@@ -398,7 +398,7 @@ public final class DictationCoordinator: ObservableObject {
                 } else {
                     lastResult = text
                     liveText = text
-                    settings.addHistory(text: text, lang: finished.detectedLang)
+                    settings.addHistory(text: text, lang: finished.lang)
                     UIPasteboard.general.string = text
                     statusMessage = "Скопировано в буфер"
                     triggerSuccessHaptic()

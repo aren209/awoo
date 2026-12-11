@@ -45,10 +45,15 @@ final class AudioCaptureManager {
         stopSilently()
 
         let session = AVAudioSession.sharedInstance()
+        #if compiler(>=6.2)
+        let categoryOptions: AVAudioSession.CategoryOptions = [.defaultToSpeaker, .allowBluetoothHFP, .mixWithOthers]
+        #else
+        let categoryOptions: AVAudioSession.CategoryOptions = [.defaultToSpeaker, .allowBluetooth, .mixWithOthers]
+        #endif
         try session.setCategory(
             .playAndRecord,
             mode: .measurement,
-            options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers]
+            options: categoryOptions
         )
         try session.setPreferredSampleRate(16_000)
         try session.setActive(true, options: [])
