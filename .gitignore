@@ -11,3 +11,8 @@ models/*.gz
 *.tmp
 .DS_Store
 Thumbs.db
+/ios/Generated/
+/ios/Vendor/
+/ios/*.xcodeproj/
+/ios-build/
+*.ipa

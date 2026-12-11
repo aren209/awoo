@@ -1,0 +1,14 @@
+[package]
+name = "awoo-ios-core"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "awoo_ios_core"
+crate-type = ["rlib", "staticlib"]
+
+[dependencies]
+tinyasr = { workspace = true }
+flate2 = { workspace = true }
+serde = { workspace = true }
+toml = { workspace = true }

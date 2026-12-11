@@ -6,6 +6,7 @@ members = [
     "crates/dictator-hud",
     "crates/dictator-app",
     "crates/tinyasr-cli",
+    "crates/awoo-ios-core",
 ]
 
 [profile.release]

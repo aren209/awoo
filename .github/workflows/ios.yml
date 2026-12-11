@@ -1,0 +1,97 @@
+name: Build iOS IPA
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - 'crates/awoo-ios-core/**'
+      - 'ios/**'
+      - 'crates/dictator-hud/assets/mascots/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/ios.yml'
+  pull_request:
+    paths:
+      - 'crates/awoo-ios-core/**'
+      - 'ios/**'
+      - 'crates/dictator-hud/assets/mascots/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/ios.yml'
+  workflow_dispatch:
+
+jobs:
+  build-ios:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Select latest Xcode
+        run: |
+          LATEST_XCODE=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$LATEST_XCODE" ]; then
+            sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
+          fi
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run Rust unit tests for awoo-ios-core
+        run: cargo test -p awoo-ios-core --locked
+
+      - name: Build Rust static library for iOS (arm64)
+        run: cargo build --release -p awoo-ios-core --target aarch64-apple-ios --locked
+
+      - name: Stage Rust library and generate iOS assets
+        run: |
+          mkdir -p ios/Vendor
+          cp target/aarch64-apple-ios/release/libawoo_ios_core.a ios/Vendor/libawoo_ios_core.a
+          bash ios/scripts/prepare_assets.sh
+
+      - name: Install XcodeGen and generate Xcode project
+        run: |
+          brew install xcodegen
+          cd ios
+          xcodegen generate
+
+      - name: Build unsigned iOS archive
+        run: |
+          set -o pipefail
+          xcodebuild clean archive \
+            -project ios/Awoo.xcodeproj \
+            -scheme AwooApp \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath "$PWD/ios-build/Awoo.xcarchive" \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Verify embedded extension and package unsigned IPA
+        run: |
+          APP_PATH="$PWD/ios-build/Awoo.xcarchive/Products/Applications/AwooApp.app"
+          EXT_PATH="$APP_PATH/PlugIns/AwooLiveActivity.appex"
+          test -d "$APP_PATH" || { echo "Missing AwooApp.app"; exit 1; }
+          test -d "$EXT_PATH" || { echo "Missing embedded AwooLiveActivity.appex"; ls -la "$APP_PATH"; exit 1; }
+
+          mkdir -p "$PWD/ios-build/Payload"
+          cp -R "$APP_PATH" "$PWD/ios-build/Payload/"
+          (cd "$PWD/ios-build" && zip -qry awoo-ios-unsigned.ipa Payload)
+          shasum -a 256 "$PWD/ios-build/awoo-ios-unsigned.ipa" > "$PWD/ios-build/SHA256SUMS-ios.txt"
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: awoo-ios-unsigned
+          path: |
+            ios-build/awoo-ios-unsigned.ipa
+            ios-build/SHA256SUMS-ios.txt

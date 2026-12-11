@@ -1,0 +1,63 @@
+name: Awoo
+options:
+  bundleIdPrefix: com.aren209
+  deploymentTarget:
+    iOS: "18.0"
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SUPPORTS_MACCATALYST: false
+    TARGETED_DEVICE_FAMILY: "1"
+
+targets:
+  AwooApp:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+      - path: Shared
+      - path: Generated/Mascots.xcassets
+      - path: Generated/AppIcon.xcassets
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.aren209.awoo
+        INFOPLIST_FILE: App/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_OBJC_BRIDGING_HEADER: Bridging/awoo_ios_core.h
+        LIBRARY_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(PROJECT_DIR)/Vendor"
+        OTHER_LDFLAGS:
+          - "$(inherited)"
+          - "-lawoo_ios_core"
+        GENERATE_INFOPLIST_FILE: false
+    dependencies:
+      - target: AwooLiveActivity
+        embed: true
+        codeSign: false
+      - sdk: AVFoundation.framework
+      - sdk: ActivityKit.framework
+      - sdk: AppIntents.framework
+
+  AwooLiveActivity:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: LiveActivity
+      - path: Shared
+      - path: Generated/Mascots.xcassets
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.aren209.awoo.LiveActivity
+        INFOPLIST_FILE: LiveActivity/Info.plist
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) AWOO_WIDGET_EXTENSION"
+        GENERATE_INFOPLIST_FILE: false
+        SKIP_INSTALL: true
+    dependencies:
+      - sdk: WidgetKit.framework
+      - sdk: ActivityKit.framework
+      - sdk: SwiftUI.framework
+      - sdk: AppIntents.framework
