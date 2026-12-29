@@ -19,11 +19,20 @@ use windows::Win32::Networking::WinHttp::{
     WINHTTP_INTERNET_SCHEME_HTTPS, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_QUERY_FLAG_NUMBER,
     WINHTTP_QUERY_FLAG_NUMBER64, WINHTTP_QUERY_STATUS_CODE,
 };
+use windows::Win32::Security::Cryptography::{
+    BCryptCreateHash, BCryptDestroyHash, BCryptFinishHash, BCryptHashData, BCRYPT_HASH_HANDLE,
+    BCRYPT_SHA256_ALG_HANDLE,
+};
 
+// The URLs point at the tinyasr revision from Cargo.toml, so the files behind them never change.
+// When that revision changes, update the URLs and the SHA-256 of both archives together
+// (also in scripts/setup-models.ps1).
 pub const ASR_MODEL_URL: &str =
-    "https://raw.githubusercontent.com/dkaraush/tinyasr/main/models/en-ru-uk.tzf.gz";
+    "https://raw.githubusercontent.com/dkaraush/tinyasr/fd5849b95a9bc7512f0c834158451aae219191fe/models/en-ru-uk.tzf.gz";
+const ASR_MODEL_SHA256: &str = "5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53";
 pub const VAD_MODEL_URL: &str =
-    "https://raw.githubusercontent.com/dkaraush/tinyasr/main/models/silero_vad.onnx.gz";
+    "https://raw.githubusercontent.com/dkaraush/tinyasr/fd5849b95a9bc7512f0c834158451aae219191fe/models/silero_vad.onnx.gz";
+const VAD_MODEL_SHA256: &str = "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13";
 
 const CHUNK_SIZE: usize = 64 * 1024;
 const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(50);
@@ -32,6 +41,8 @@ struct ModelSpec {
     file_name: &'static str,
     label: &'static str,
     url: &'static str,
+    /// SHA-256 of the downloaded `.gz` archive, lowercase hex.
+    sha256: &'static str,
 }
 
 const MODELS: [ModelSpec; 2] = [
@@ -39,11 +50,13 @@ const MODELS: [ModelSpec; 2] = [
         file_name: ASR_MODEL_FILE,
         label: "Модель речи (en-ru-uk.tzf)",
         url: ASR_MODEL_URL,
+        sha256: ASR_MODEL_SHA256,
     },
     ModelSpec {
         file_name: VAD_MODEL_FILE,
         label: "Детектор речи (silero_vad.onnx)",
         url: VAD_MODEL_URL,
+        sha256: VAD_MODEL_SHA256,
     },
 ];
 
@@ -235,11 +248,16 @@ fn download_all_models(models_dir: &Path, tx: &Sender<DownloadProgress>, cancel:
             stage: DownloadStage::Unpacking,
         });
 
-        if let Err(err) = gunzip_file(&gz_tmp, &unpacked_tmp, cancel) {
+        let unpack_res = verify_sha256(&gz_tmp, spec.sha256)
+            .and_then(|()| gunzip_file(&gz_tmp, &unpacked_tmp, cancel));
+        if let Err(err) = unpack_res {
             if cancel.load(Ordering::Acquire) {
                 return;
             }
-            log::error!("Model decompression failed ({}): {err}", spec.file_name);
+            log::error!(
+                "Model verification or unpacking failed ({}): {err}",
+                spec.file_name
+            );
             let _ = tx.send(DownloadProgress {
                 file_index,
                 total_files,
@@ -434,6 +452,56 @@ where
     Ok(())
 }
 
+struct HashHandle(BCRYPT_HASH_HANDLE);
+
+impl Drop for HashHandle {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = BCryptDestroyHash(self.0);
+        }
+    }
+}
+
+/// Returns the SHA-256 of a file as lowercase hex, computed by Windows (CNG).
+fn sha256_file(path: &Path) -> Result<String, String> {
+    let hash_err = |e| format!("Ошибка расчёта контрольной суммы: {e}");
+    let mut file = File::open(path).map_err(|e| format!("Не удалось открыть архив: {e}"))?;
+
+    let mut raw = BCRYPT_HASH_HANDLE::default();
+    unsafe { BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE, &mut raw, None, None, 0) }
+        .ok()
+        .map_err(hash_err)?;
+    let hash = HashHandle(raw);
+
+    let mut buf = vec![0u8; CHUNK_SIZE];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("Ошибка чтения архива: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        unsafe { BCryptHashData(hash.0, &buf[..n], 0) }
+            .ok()
+            .map_err(hash_err)?;
+    }
+
+    let mut digest = [0u8; 32];
+    unsafe { BCryptFinishHash(hash.0, &mut digest, 0) }
+        .ok()
+        .map_err(hash_err)?;
+    Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn verify_sha256(path: &Path, expected: &str) -> Result<(), String> {
+    let actual = sha256_file(path)?;
+    if actual == expected {
+        return Ok(());
+    }
+    log::error!("SHA-256 mismatch: expected {expected}, got {actual}");
+    Err("Контрольная сумма не совпала: файл повреждён или подменён".to_string())
+}
+
 fn gunzip_file(gz_path: &Path, out_tmp: &Path, cancel: &AtomicBool) -> Result<(), String> {
     let in_file = File::open(gz_path).map_err(|e| format!("Не удалось открыть архив: {e}"))?;
     let mut decoder = GzDecoder::new(BufReader::with_capacity(CHUNK_SIZE, in_file));
@@ -482,9 +550,45 @@ mod tests {
         assert_eq!(cracked.port, 443);
         assert_eq!(
             cracked.object_path,
-            "/dkaraush/tinyasr/main/models/en-ru-uk.tzf.gz"
+            "/dkaraush/tinyasr/fd5849b95a9bc7512f0c834158451aae219191fe/models/en-ru-uk.tzf.gz"
         );
         assert!(cracked.is_https);
+    }
+
+    #[test]
+    fn model_urls_match_tinyasr_revision() {
+        let manifest = include_str!("../../../Cargo.toml");
+        let rev = manifest
+            .lines()
+            .find(|l| l.starts_with("tinyasr = "))
+            .and_then(|l| l.split("rev = \"").nth(1))
+            .and_then(|l| l.split('"').next())
+            .expect("tinyasr rev in Cargo.toml");
+        let script = include_str!("../../../scripts/setup-models.ps1");
+        for spec in &MODELS {
+            assert!(spec.url.contains(&format!("/tinyasr/{rev}")), "{}", spec.url);
+            assert!(script.contains(spec.url), "{}", spec.url);
+            assert!(script.contains(spec.sha256), "{}", spec.sha256);
+        }
+    }
+
+    #[test]
+    fn verify_sha256_accepts_only_the_expected_file() {
+        let path = std::env::temp_dir().join(format!("awoo-sha-test-{}", std::process::id()));
+        let _guard = TempCleanup(path.clone());
+        const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+        fs::write(&path, b"abc").unwrap();
+        assert_eq!(verify_sha256(&path, ABC), Ok(()));
+        fs::write(&path, b"abd").unwrap();
+        assert!(verify_sha256(&path, ABC).is_err());
+
+        // Longer than one read buffer.
+        fs::write(&path, vec![b'a'; 1_000_000]).unwrap();
+        assert_eq!(
+            sha256_file(&path).unwrap(),
+            "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
+        );
     }
 
     #[test]
