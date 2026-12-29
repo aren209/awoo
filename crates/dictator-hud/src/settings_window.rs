@@ -33,6 +33,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_TIMER, WNDCLASSEXW, WS_CAPTION, WS_OVERLAPPED, WS_SYSMENU,
 };
 
+use crate::bubble::{draw_live_pill_inside_pixmap, live_pill_size, sample_live_words};
 use crate::dot_scope::{
     demo_loudness, DotScopeFrame, DotScopeSimulation, DotScopeStage, DotScopeTuning,
 };
@@ -1184,6 +1185,31 @@ fn palette_for_settings(theme: HudTheme, system_is_light: bool) -> UiPalette {
     }
 }
 
+/// Sample text shown in the Appearance preview's live text pill.
+const PREVIEW_BUBBLE_TEXT: &str = "Ваш текст";
+const PREVIEW_PAD_X: f32 = 16.0;
+
+/// Places the HUD (left) and the live text pill (right) inside the Appearance preview banner
+/// at the size they have on screen.
+fn appearance_preview_rects(demo: &HudVisualState) -> (LogicalRect, LogicalRect) {
+    let banner = LogicalRect::new(CONTENT_X, 48.0, CONTENT_W, 74.0);
+    let center_y = banner.y + banner.h * 0.5;
+    let (_, _, hud_w, hud_h) = demo.current_pill_rect_logical();
+    let (bubble_w, bubble_h) = live_pill_size(
+        &sample_live_words(PREVIEW_BUBBLE_TEXT),
+        demo.appearance.bubble_size,
+    );
+    (
+        LogicalRect::new(banner.x + PREVIEW_PAD_X, center_y - hud_h * 0.5, hud_w, hud_h),
+        LogicalRect::new(
+            banner.x + banner.w - PREVIEW_PAD_X - bubble_w,
+            center_y - bubble_h * 0.5,
+            bubble_w,
+            bubble_h,
+        ),
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_settings_pixmap(
     state: &SettingsState,
@@ -1462,23 +1488,33 @@ fn render_settings_pixmap(
                     appearance.hud_size,
                 );
             }
-            let pill_h = appearance.hud_size.pill_height_logical().min(50.0);
-            let pill_y = 48.0 + (74.0 - pill_h) * 0.5;
-            draw_pill_inside_pixmap(&mut pixmap, &demo, 206.0, pill_y, 196.0, pill_h, 1.0, dpi_scale, true);
+            // Both pills are drawn 1:1, so the size rows below show their real on-screen effect.
+            let (hud, bubble) = appearance_preview_rects(&demo);
+            draw_pill_inside_pixmap(
+                &mut pixmap, &demo, hud.x, hud.y, hud.w, hud.h, 1.0, dpi_scale, true,
+            );
+            draw_live_pill_inside_pixmap(
+                &mut pixmap,
+                &sample_live_words(PREVIEW_BUBBLE_TEXT),
+                false,
+                &[],
+                &appearance,
+                state.system_is_light,
+                bubble.x,
+                bubble.y,
+                bubble.w,
+                1.0,
+                dpi_scale,
+            );
 
-            if let Some(f) = semibold {
-                let title = "Предпросмотр HUD";
-                let tw = measure_text_width(f, title, 11.5);
-                draw_text_line(&mut pixmap, f, title, 602.0 - tw, 81.0, 11.5, dpi_scale, pal.text, 0.92);
-            }
             if let Some(f) = font {
                 let meta = format!(
-                    "{} • {}",
+                    "Предпросмотр: {} • {}",
                     appearance.hud_theme.label(),
                     appearance.waveform_style.label()
                 );
                 let mw = measure_text_width(f, &meta, 10.5);
-                draw_text_line(&mut pixmap, f, &meta, 602.0 - mw, 98.0, 10.5, dpi_scale, pal.muted, 0.95);
+                draw_text_line(&mut pixmap, f, &meta, CONTENT_X + CONTENT_W - mw, 32.0, 10.5, dpi_scale, pal.muted, 0.95);
             }
 
             // Card 1: Glass & Sizes (y = 134..294)
@@ -1503,7 +1539,7 @@ fn render_settings_pixmap(
                 draw_text_line(&mut pixmap, f, "Тема стекла", 202.0, 158.0, 11.5, dpi_scale, pal.text, 1.0);
                 draw_text_line(&mut pixmap, f, "Плотность", 202.0, 198.0, 11.5, dpi_scale, pal.text, 1.0);
                 draw_text_line(&mut pixmap, f, "Размер HUD", 202.0, 238.0, 11.5, dpi_scale, pal.text, 1.0);
-                draw_text_line(&mut pixmap, f, "Размер бабла", 202.0, 278.0, 11.5, dpi_scale, pal.text, 1.0);
+                draw_text_line(&mut pixmap, f, "Размер текста", 202.0, 278.0, 11.5, dpi_scale, pal.text, 1.0);
             }
 
             // Card 2: Waveform & Accent (y = 306..458)
@@ -3258,6 +3294,50 @@ mod tests {
             assert!(bytes.len() > 3000);
             assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
             let _ = std::fs::remove_file(&out_path);
+        }
+    }
+
+    #[test]
+    fn appearance_preview_grows_with_both_sizes_and_fits_banner() {
+        let rects = |hud_size, bubble_size| {
+            let mut demo = HudVisualState::new(false);
+            demo.appearance.hud_size = hud_size;
+            demo.appearance.bubble_size = bubble_size;
+            demo.apply_event(HudEvent::Listening {
+                mode: dictator_protocol::CaptureMode::Hold,
+                level: 0.5,
+                db: -20.0,
+                bands: [0.5; 9],
+                partial: String::new(),
+                committed: String::new(),
+                volatile: String::new(),
+                sent_words: 0,
+            });
+            demo.snap_springs();
+            appearance_preview_rects(&demo)
+        };
+        let hud_sizes = [HudSize::Compact, HudSize::Normal, HudSize::Large];
+        for hud_size in hud_sizes {
+            for &bubble_size in BubbleSize::all() {
+                let (hud, bubble) = rects(hud_size, bubble_size);
+                assert_eq!(hud.h, hud_size.pill_height_logical());
+                for r in [hud, bubble] {
+                    assert!(r.x >= CONTENT_X && r.x + r.w <= CONTENT_X + CONTENT_W);
+                    assert!(r.y >= 48.0 && r.y + r.h <= 122.0);
+                }
+                assert!(
+                    hud.x + hud.w + 8.0 <= bubble.x,
+                    "{hud_size:?}/{bubble_size:?}: {hud:?} overlaps {bubble:?}"
+                );
+            }
+        }
+        for pair in hud_sizes.windows(2) {
+            let (a, b) = (rects(pair[0], BubbleSize::Normal).0, rects(pair[1], BubbleSize::Normal).0);
+            assert!(b.w > a.w && b.h > a.h);
+        }
+        for pair in BubbleSize::all().windows(2) {
+            let (a, b) = (rects(HudSize::Normal, pair[0]).1, rects(HudSize::Normal, pair[1]).1);
+            assert!(b.w > a.w && b.h > a.h);
         }
     }
 }

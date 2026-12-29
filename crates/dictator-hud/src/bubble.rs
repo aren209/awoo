@@ -230,6 +230,22 @@ fn measure_visible_width(
     (widths, total)
 }
 
+/// Builds already committed words for a static live text pill sample.
+pub(crate) fn sample_live_words(text: &str) -> Vec<LiveWord> {
+    let mut model = LiveWordsModel::new();
+    model.update(text, "", 0);
+    model.words
+}
+
+/// Returns the logical `(width, height)` the live text pill takes for `words` at `size`.
+pub(crate) fn live_pill_size(words: &[LiveWord], size: BubbleSize) -> (f32, f32) {
+    let metrics = bubble_metrics(size);
+    let (_, text_w) = measure_visible_width(cached_system_font(), words, metrics);
+    let pill_w =
+        (text_w + 2.0 * metrics.pad_x).clamp(metrics.pill_h + 16.0, metrics.max_pill_w);
+    (pill_w, metrics.pill_h)
+}
+
 /// Computes the layered live pill window coordinates `(win_x, win_y, above_pill)`
 /// positioned `4px` above or below `pill_screen_rect` inside `work_area`.
 pub fn compute_bubble_screen_pos(
