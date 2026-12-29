@@ -4,6 +4,7 @@ pub mod autostart;
 pub mod caret;
 pub mod chime;
 pub mod config;
+mod history;
 pub mod hotkey;
 pub mod live_inject;
 pub mod live_text;
@@ -32,6 +33,7 @@ use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_
 use crate::asr::{AsrEngine, AsrSnapshot};
 use crate::audio::{AudioHotplugMonitor, AudioMetrics, AudioRecorder, MicLevelMonitor, NUM_BANDS};
 use crate::chime::{ChimeKind, ChimePlayer};
+use crate::history::HistoryFile;
 use crate::live_inject::{LiveInjectResult, LiveInjector};
 use crate::live_text::{join_continuation, MonotonicLiveTyping, StableWords};
 use crate::replacements::ReplacementEngine;
@@ -101,6 +103,8 @@ pub struct DictatorEngine {
     msg_tx: Sender<CoreMsg>,
     callbacks: Arc<EngineCallbacks>,
     history: Arc<Mutex<VecDeque<HistoryEntry>>>,
+    history_file: Arc<HistoryFile>,
+    history_changed: HistoryCb,
     mic_monitor: Arc<Mutex<Option<MicLevelMonitor>>>,
     is_dictating: Arc<AtomicBool>,
     demo_gen: Arc<AtomicU64>,
@@ -153,8 +157,19 @@ impl DictatorEngine {
             config_val.sound_volume,
         ));
         let callbacks = Arc::new(EngineCallbacks::default());
-        let history = Arc::new(Mutex::new(VecDeque::with_capacity(MAX_HISTORY_ITEMS)));
-        let next_history_id = Arc::new(AtomicU64::new(1));
+        let history_file = Arc::new(HistoryFile::new(
+            config::history_path(),
+            config_val.persist_history,
+        ));
+        let saved_history = history_file.load(MAX_HISTORY_ITEMS);
+        let next_history_id = Arc::new(AtomicU64::new(saved_history.len() as u64 + 1));
+        let history = Arc::new(Mutex::new(saved_history));
+        let history_changed = make_history_changed_cb(
+            Arc::clone(&history),
+            Arc::clone(&history_file),
+            Arc::clone(&hud_sink),
+            Arc::clone(&callbacks),
+        );
         let mic_monitor = Arc::new(Mutex::new(None));
         let hotkey_reset_flag = hotkey_service.reset_flag();
         let is_dictating = Arc::new(AtomicBool::new(false));
@@ -162,6 +177,9 @@ impl DictatorEngine {
         let shut_down = Arc::new(AtomicBool::new(false));
 
         emit_config_update(hud_sink.as_ref(), &config_val);
+        hud_sink.send(HudEvent::HistoryUpdate {
+            entries: history_snapshot(&history),
+        });
         emit_resting_state(hud_sink.as_ref(), &config_val);
         if let Some(cb) = &status_cb {
             cb(EngineStatus::Idle);
@@ -198,6 +216,7 @@ impl DictatorEngine {
         let hud_coord = Arc::clone(&hud_sink);
         let callbacks_coord = Arc::clone(&callbacks);
         let history_coord = Arc::clone(&history);
+        let history_changed_coord = Arc::clone(&history_changed);
         let mic_mon_coord = Arc::clone(&mic_monitor);
         let msg_tx_coord = msg_tx.clone();
         let is_dictating_coord = Arc::clone(&is_dictating);
@@ -217,6 +236,7 @@ impl DictatorEngine {
                     callbacks_coord,
                     history_coord,
                     next_history_id,
+                    history_changed_coord,
                     mic_mon_coord,
                     hotkey_reset_flag,
                     is_dictating_coord,
@@ -233,6 +253,8 @@ impl DictatorEngine {
             msg_tx,
             callbacks,
             history,
+            history_file,
+            history_changed,
             mic_monitor,
             is_dictating,
             demo_gen,
@@ -289,7 +311,7 @@ impl DictatorEngine {
         }
     }
 
-    /// Registers a callback invoked whenever the in-memory dictation history changes.
+    /// Registers a callback invoked whenever the dictation history changes.
     pub fn set_history_cb(&self, cb: HistoryCb) {
         if let Ok(mut guard) = self.callbacks.history_cb.write() {
             *guard = Some(cb);
@@ -327,27 +349,31 @@ impl DictatorEngine {
         devs
     }
 
-    /// Returns up to 18 recent in-memory dictation history entries, newest first.
+    /// Returns up to 18 recent dictation history entries, newest first.
     pub fn history(&self) -> Vec<HistoryEntry> {
-        self.history
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .iter()
-            .cloned()
-            .collect()
+        history_snapshot(&self.history)
     }
 
-    /// Clears the in-memory dictation history and notifies `history_cb`.
+    /// Clears the dictation history (including `history.json`) and notifies the HUD and `history_cb`.
     pub fn clear_history(&self) {
         {
             let mut guard = self.history.lock().unwrap_or_else(|p| p.into_inner());
             guard.clear();
         }
-        if let Ok(guard) = self.callbacks.history_cb.read() {
-            if let Some(cb) = guard.as_ref() {
-                cb(Vec::new());
-            }
+        (self.history_changed)(Vec::new());
+    }
+
+    /// Chooses whether the history survives restarts. Turning it off deletes `history.json`
+    /// but keeps the current entries in memory.
+    pub fn set_persist_history(&self, persist: bool) -> Result<(), String> {
+        if let Err(err) = self.history_file.set_enabled(persist, &self.history) {
+            // Put the Settings toggle back to the mode that is still in effect.
+            emit_config_update(self.hud_sink.as_ref(), &self.current_config());
+            return Err(err);
         }
+        let snap = self.update_config(|cfg| cfg.persist_history = persist)?;
+        emit_config_update(self.hud_sink.as_ref(), &snap);
+        Ok(())
     }
 
     /// Copies a history entry by `id` into the Windows clipboard.
@@ -722,6 +748,21 @@ impl DictatorEngine {
                     self.hud_sink.send(HudEvent::Error { message: e });
                 }
             }
+            HudCommand::SetPersistHistory(persist) => {
+                if let Err(e) = self.set_persist_history(persist) {
+                    log::warn!("Failed to update persist_history: {e}");
+                    self.hud_sink.send(HudEvent::Error { message: e });
+                }
+            }
+            HudCommand::CopyHistoryItem(id) => {
+                if let Err(e) = self.copy_history_item(id) {
+                    log::warn!("Failed to copy history item {id}: {e}");
+                    self.hud_sink.send(HudEvent::Error { message: e });
+                }
+            }
+            HudCommand::ClearHistory => {
+                self.clear_history();
+            }
             HudCommand::StartMicTest => {
                 if let Err(e) = self.start_mic_test() {
                     log::warn!("Failed to start mic test: {e}");
@@ -872,6 +913,7 @@ fn emit_config_update(hud_sink: &dyn HudSink, cfg: &AppConfig) {
         sound_preset: cfg.sound_preset,
         sound_volume: cfg.sound_volume,
         autostart: cfg.autostart,
+        persist_history: cfg.persist_history,
         microphone: cfg.microphone.clone(),
         show_live_text: cfg.show_live_text,
     });
@@ -937,6 +979,37 @@ fn emit_status(cb: &Option<Arc<dyn Fn(EngineStatus) + Send + Sync>>, status: Eng
     if let Some(f) = cb {
         f(status);
     }
+}
+
+fn history_snapshot(history: &Mutex<VecDeque<HistoryEntry>>) -> Vec<HistoryEntry> {
+    history
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .iter()
+        .cloned()
+        .collect()
+}
+
+/// Builds the callback that saves a changed history (if enabled) and forwards it to the HUD and tray.
+fn make_history_changed_cb(
+    history: Arc<Mutex<VecDeque<HistoryEntry>>>,
+    history_file: Arc<HistoryFile>,
+    hud_sink: Arc<dyn HudSink>,
+    callbacks: Arc<EngineCallbacks>,
+) -> HistoryCb {
+    Arc::new(move |entries| {
+        if let Err(err) = history_file.sync(&history) {
+            log::warn!("Failed to save dictation history: {err}");
+        }
+        hud_sink.send(HudEvent::HistoryUpdate {
+            entries: entries.clone(),
+        });
+        if let Ok(guard) = callbacks.history_cb.read() {
+            if let Some(cb) = guard.as_ref() {
+                cb(entries);
+            }
+        }
+    })
 }
 
 fn push_history_entry(
@@ -1520,6 +1593,7 @@ fn run_coordinator(
     callbacks: Arc<EngineCallbacks>,
     history: Arc<Mutex<VecDeque<HistoryEntry>>>,
     next_history_id: Arc<AtomicU64>,
+    history_changed: HistoryCb,
     mic_monitor: Arc<Mutex<Option<MicLevelMonitor>>>,
     hotkey_reset_flag: Arc<AtomicBool>,
     is_dictating: Arc<AtomicBool>,
@@ -1884,8 +1958,7 @@ fn run_coordinator(
                     sent_words: monotonic_typing.sent_words(),
                 });
 
-                let hist_cb_guard = callbacks.history_cb.read().ok();
-                let hist_cb = hist_cb_guard.as_ref().and_then(|g| g.as_ref());
+                let hist_cb = Some(&history_changed);
 
                 match asr.finish_with_lang(cfg.strip_trailing_ellipsis, cfg.strip_trailing_period) {
                     Ok((final_text, detected_lang)) => {

@@ -151,7 +151,9 @@ impl HudVisualState {
                     self.event = HudEvent::Hidden;
                 }
             }
-            HudEvent::TextFlight { .. } | HudEvent::MicTestLevel { .. } => {
+            HudEvent::TextFlight { .. }
+            | HudEvent::MicTestLevel { .. }
+            | HudEvent::HistoryUpdate { .. } => {
                 // Handled by FlightOverlay / SettingsWindow; main pill keeps its current state.
                 return;
             }
@@ -391,7 +393,8 @@ fn target_pill_width(event: &HudEvent, appearance: &HudAppearance) -> f32 {
         },
         HudEvent::ConfigUpdate { .. }
         | HudEvent::TextFlight { .. }
-        | HudEvent::MicTestLevel { .. } => h,
+        | HudEvent::MicTestLevel { .. }
+        | HudEvent::HistoryUpdate { .. } => h,
     }
 }
 
