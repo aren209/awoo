@@ -119,7 +119,7 @@ irm https://raw.githubusercontent.com/aren209/awoo/main/uninstall.ps1 | iex
 
 Все данные приложения хранятся в `%LOCALAPPDATA%\Dictator`:
 
-- `config.toml` — конфигурация (маскот, стиль, тема, горячая клавиша, микрофон, звук, автозапуск).
+- `config.toml` — конфигурация (маскот, стиль, тема, горячая клавиша, микрофон, звук, автозапуск). Нечитаемые значения сбрасываются по отдельности, исходный файл сохраняется рядом как `config.invalid.toml`.
 - `replacements.toml` — пользовательский словарь автозамен (перечитывается на лету).
 - `models\en-ru-uk.tzf` и `models\silero_vad.onnx` — локальные модели ASR и VAD.
 - `mascots\<имя>\` — пользовательские паки с PNG-спрайтами (`idle.png` обязательно; `blink.png`, `listen.png`, `howl_inhale.png`, `howl_start.png`, `howl_peak.png`, `happy.png`, `think.png`, `sleep.png` опционально).

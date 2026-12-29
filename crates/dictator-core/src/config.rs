@@ -93,6 +93,32 @@ pub fn config_path() -> PathBuf {
     config_dir().join("config.toml")
 }
 
+/// Where a config that could not be read in full is copied before it gets overwritten.
+fn invalid_backup_path(path: &Path) -> PathBuf {
+    path.with_extension("invalid.toml")
+}
+
+/// Removes every value `parses` rejects, looking inside tables, and returns the removed keys.
+fn drop_invalid_values(table: &mut toml::Table, parses: &dyn Fn(toml::Table) -> bool) -> Vec<String> {
+    let mut dropped = Vec::new();
+    table.retain(|key, value| {
+        let nested = |v: toml::Value| parses(toml::Table::from_iter([(key.to_string(), v)]));
+        if nested(value.clone()) {
+            return true;
+        }
+        if let toml::Value::Table(inner) = value {
+            let inner_dropped = drop_invalid_values(inner, &|t| nested(toml::Value::Table(t)));
+            if nested(value.clone()) {
+                dropped.extend(inner_dropped.iter().map(|k| format!("{key}.{k}")));
+                return true;
+            }
+        }
+        dropped.push(key.to_string());
+        false
+    });
+    dropped
+}
+
 /// Returns `%LOCALAPPDATA%\Dictator\replacements.toml`.
 pub fn replacements_path() -> PathBuf {
     config_dir().join("replacements.toml")
@@ -104,33 +130,57 @@ pub fn custom_mascots_dir() -> PathBuf {
 }
 
 impl AppConfig {
-    /// Loads configuration from [`config_path()`], returning defaults if missing or invalid.
+    /// Loads configuration from [`config_path()`]; see [`Self::load_from`].
     pub fn load() -> Self {
         Self::load_from(&config_path())
     }
 
-    /// Loads configuration from an explicit file path, returning defaults if missing or invalid.
+    /// Loads configuration from an explicit file path, returning defaults if it is missing.
+    ///
+    /// Invalid values fall back to their defaults one by one and the rest are kept. The next save
+    /// overwrites the file, so its original contents are first copied to `config.invalid.toml`.
     pub fn load_from(path: &Path) -> Self {
-        let Ok(contents) = fs::read_to_string(path) else {
-            return Self::default();
-        };
-        match toml::from_str::<Self>(&contents) {
-            Ok(mut cfg) => {
-                if cfg.beam_size == 0 {
-                    cfg.beam_size = 1;
-                }
-                if cfg.threads == 0 {
-                    cfg.threads = 1;
-                }
-                cfg.sound_volume = cfg.sound_volume.min(100);
-                cfg.appearance.mascot_style = dictator_protocol::MascotStyle::Cartoon2d;
-                cfg
-            }
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
             Err(err) => {
-                log::warn!("Invalid config at {}: {err}; using defaults", path.display());
-                Self::default()
+                if err.kind() != std::io::ErrorKind::NotFound {
+                    log::warn!("Failed to read config {}: {err}; using defaults", path.display());
+                }
+                return Self::default();
+            }
+        };
+        let (mut cfg, problem) = Self::parse_lenient(&String::from_utf8_lossy(&bytes));
+        if let Some(problem) = problem {
+            let backup = invalid_backup_path(path);
+            log::warn!("Invalid config at {}: {problem}", path.display());
+            match fs::write(&backup, &bytes) {
+                Ok(()) => log::warn!("Original config kept at {}", backup.display()),
+                Err(err) => log::warn!("Failed to back up config to {}: {err}", backup.display()),
             }
         }
+        if cfg.beam_size == 0 {
+            cfg.beam_size = 1;
+        }
+        if cfg.threads == 0 {
+            cfg.threads = 1;
+        }
+        cfg.sound_volume = cfg.sound_volume.min(100);
+        cfg.appearance.mascot_style = dictator_protocol::MascotStyle::Cartoon2d;
+        cfg
+    }
+
+    /// Parses every valid setting and describes what had to be reset, if anything.
+    fn parse_lenient(contents: &str) -> (Self, Option<String>) {
+        let err = match toml::from_str::<Self>(contents) {
+            Ok(cfg) => return (cfg, None),
+            Err(err) => err,
+        };
+        let Ok(mut table) = contents.parse::<toml::Table>() else {
+            return (Self::default(), Some(format!("{err}; using defaults")));
+        };
+        let dropped = drop_invalid_values(&mut table, &|t| t.try_into::<Self>().is_ok());
+        let cfg = table.try_into().unwrap_or_default();
+        (cfg, Some(format!("reset invalid values: {}", dropped.join(", "))))
     }
 
     /// Saves configuration to [`config_path()`].
@@ -371,6 +421,53 @@ mod tests {
         let (asr_gz, vad_gz) = load_model_bytes(&gz_dir).expect("load gz");
         assert_eq!(asr_gz, b"asr-gz-payload");
         assert_eq!(vad_gz, b"vad-gz-payload");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn invalid_values_reset_alone_and_original_is_backed_up() {
+        let dir = unique_temp_dir("cfg-invalid");
+        let path = dir.join("config.toml");
+        let backup = dir.join("config.invalid.toml");
+
+        // A valid config leaves no backup behind.
+        fs::write(&path, "sound_volume = 40\n").unwrap();
+        assert_eq!(AppConfig::load_from(&path).sound_volume, 40);
+        assert!(!backup.exists());
+
+        // Out-of-range, unknown and mistyped values reset; everything else survives.
+        let broken = "lang_mode = \"en_only\"\nsound_volume = 300\nautostart = \"yes\"\n\
+            threads = 2\n[appearance]\nmascot = \"from_the_future\"\nhud_size = \"large\"\n";
+        fs::write(&path, broken).unwrap();
+        let expected = AppConfig {
+            lang_mode: LangMode::EnOnly,
+            threads: 2,
+            appearance: HudAppearance {
+                hud_size: dictator_protocol::HudSize::Large,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let loaded = AppConfig::load_from(&path);
+        assert_eq!(loaded, expected);
+
+        // Saving over the broken file does not lose the original.
+        loaded.save_to(&path).unwrap();
+        assert_eq!(fs::read_to_string(&backup).unwrap(), broken);
+        assert_eq!(AppConfig::load_from(&path), expected);
+
+        // A section of the wrong type resets as a whole.
+        fs::write(&path, "threads = 2\nappearance = 5\n").unwrap();
+        let loaded = AppConfig::load_from(&path);
+        assert_eq!((loaded.threads, loaded.appearance), (2, HudAppearance::default()));
+
+        // Unreadable syntax or encoding: defaults, with the original bytes kept.
+        for bytes in [&b"threads = 2\nnot = [valid"[..], &b"threads = \xff"[..]] {
+            fs::write(&path, bytes).unwrap();
+            assert_eq!(AppConfig::load_from(&path), AppConfig::default());
+            assert_eq!(fs::read(&backup).unwrap(), bytes);
+        }
 
         let _ = fs::remove_dir_all(&dir);
     }
