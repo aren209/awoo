@@ -23,7 +23,9 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
-use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VK_ESCAPE};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, KillTimer, LoadCursorW,
     RegisterClassExW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
@@ -45,7 +47,7 @@ use crate::renderer::{
     measure_text_width, HudVisualState,
 };
 use crate::waveform::{rounded_rect_path, WaveformState};
-use crate::window::{swizzle_rgba_to_bgra, DibCache};
+use crate::window::{swizzle_rgba_to_bgra, DibCache, WM_MOUSELEAVE_MSG};
 
 pub const SETTINGS_LOGICAL_W: f32 = 640.0;
 pub const SETTINGS_LOGICAL_H: f32 = 500.0;
@@ -3125,6 +3127,22 @@ unsafe extern "system" fn settings_wnd_proc(
             .map(|t| t.id);
             if new_hover != state.hovered {
                 state.hovered = new_hover;
+                if new_hover.is_some() {
+                    // Without this Windows never reports the cursor leaving the window.
+                    let mut tme = TRACKMOUSEEVENT {
+                        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    let _ = TrackMouseEvent(&mut tme);
+                }
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE_MSG => {
+            if state.hovered.take().is_some() {
                 let _ = InvalidateRect(hwnd, None, false);
             }
             LRESULT(0)
