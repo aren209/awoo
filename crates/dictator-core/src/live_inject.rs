@@ -8,7 +8,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
-use crate::hotkey::INJECTED_MAGIC;
+use crate::hotkey::{release_lctrl_if_held, INJECTED_MAGIC};
 
 const COALESCE_INTERVAL: Duration = Duration::from_millis(85);
 const BACKSPACE_CHUNK_MAX: usize = 12;
@@ -371,6 +371,10 @@ fn send_unicode_checked(target_hwnd: isize, suffix: &str) -> Result<(), SendErr>
     for (idx, chunk) in chunks.into_iter().enumerate() {
         if !is_foreground_hwnd(target_hwnd) {
             return Err(SendErr::FocusLost);
+        }
+        // With Ctrl down the target app drops spaces and punctuation and runs shortcuts.
+        if release_lctrl_if_held() {
+            log::warn!("Left Ctrl was held during live typing; released it");
         }
         let mut inputs = Vec::with_capacity(chunk.len() * 2);
         for unit in chunk {
