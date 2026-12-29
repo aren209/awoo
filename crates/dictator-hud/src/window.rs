@@ -64,7 +64,7 @@ const WM_APP_SHUTDOWN: u32 = WM_APP + 2;
 const WM_APP_OPEN_SETTINGS: u32 = WM_APP + 3;
 const WM_APP_RESET_POSITION: u32 = WM_APP + 4;
 const WM_APP_VSYNC: u32 = WM_APP + 5;
-const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
+pub(crate) const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
 
 const ANIM_TIMER_ID: usize = 1;
 const FULLSCREEN_TIMER_ID: usize = 2;
