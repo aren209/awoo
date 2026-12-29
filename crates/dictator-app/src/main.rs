@@ -74,12 +74,12 @@ fn parse_args_from<I: IntoIterator<Item = String>>(iter: I) -> Result<CliArgs, S
             "--render-settings-tab" => {
                 let tab_str = args
                     .next()
-                    .ok_or_else(|| "Missing tab index (0|1|2|3) after --render-settings-tab".to_string())?;
+                    .ok_or_else(|| "Missing tab index (0|1|2|3|4) after --render-settings-tab".to_string())?;
                 let tab: usize = tab_str
                     .parse()
-                    .map_err(|_| format!("Invalid tab index '{tab_str}'; expected 0, 1, 2, or 3"))?;
-                if tab > 3 {
-                    return Err(format!("Tab index {tab} out of range; expected 0, 1, 2, or 3"));
+                    .map_err(|_| format!("Invalid tab index '{tab_str}'; expected 0, 1, 2, 3, or 4"))?;
+                if tab > 4 {
+                    return Err(format!("Tab index {tab} out of range; expected 0, 1, 2, 3, or 4"));
                 }
                 let png = args
                     .next()
@@ -506,8 +506,8 @@ mod tests {
     #[test]
     fn parse_args_rejects_missing_value_invalid_tab_and_unknown_flag() {
         assert!(parse_args_from(["--render-settings-preview".to_string()]).is_err());
-        assert!(parse_args_from(["--render-settings-tab".to_string(), "4".to_string(), "x.png".to_string()]).is_err());
-        assert!(parse_args_from(["--render-settings-tab".to_string(), "3".to_string(), "tab3.png".to_string()]).is_ok());
+        assert!(parse_args_from(["--render-settings-tab".to_string(), "5".to_string(), "x.png".to_string()]).is_err());
+        assert!(parse_args_from(["--render-settings-tab".to_string(), "4".to_string(), "tab4.png".to_string()]).is_ok());
         assert!(parse_args_from(["--render-settings-tab".to_string(), "1".to_string()]).is_err());
         assert!(parse_args_from(["--render-demo-frames".to_string()]).is_err());
         assert!(parse_args_from(["--unknown-flag".to_string()]).is_err());

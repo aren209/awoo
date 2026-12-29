@@ -197,7 +197,7 @@ impl SoundPreset {
     }
 }
 
-/// Persisted dictation history entry.
+/// Dictation history entry, kept in memory and optionally saved to `history.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoryEntry {
     pub id: u64,
@@ -605,6 +605,11 @@ pub enum HudEvent {
         level: f32,
         db: f32,
     },
+    /// Full dictation history, newest first.
+    HistoryUpdate {
+        #[serde(default)]
+        entries: Vec<HistoryEntry>,
+    },
     ConfigUpdate {
         #[serde(default)]
         appearance: HudAppearance,
@@ -626,6 +631,8 @@ pub enum HudEvent {
         sound_volume: u8,
         #[serde(default)]
         autostart: bool,
+        #[serde(default)]
+        persist_history: bool,
         #[serde(default)]
         microphone: Option<String>,
         #[serde(default)]
@@ -654,6 +661,9 @@ pub enum HudCommand {
     SetSoundVolume(u8),
     PreviewSound,
     SetAutostart(bool),
+    SetPersistHistory(bool),
+    CopyHistoryItem(u64),
+    ClearHistory,
     StartMicTest,
     StopMicTest,
     OpenSettings,
@@ -972,6 +982,13 @@ mod tests {
                 level: 0.65,
                 db: -18.5,
             },
+            HudEvent::HistoryUpdate {
+                entries: vec![HistoryEntry {
+                    id: 7,
+                    text: "Привет".to_string(),
+                    timestamp_secs: 1_700_000_000,
+                }],
+            },
             HudEvent::ConfigUpdate {
                 appearance: HudAppearance::default(),
                 insertion_mode: InsertionMode::ClipboardPaste,
@@ -983,6 +1000,7 @@ mod tests {
                 sound_preset: SoundPreset::Crystal,
                 sound_volume: 65,
                 autostart: true,
+                persist_history: true,
                 microphone: Some("USB Mic".to_string()),
                 show_live_text: true,
             },
@@ -1044,6 +1062,7 @@ mod tests {
                 sound_preset: SoundPreset::default(),
                 sound_volume: 80,
                 autostart: false,
+                persist_history: false,
                 microphone: None,
                 show_live_text: false,
             }
@@ -1070,6 +1089,9 @@ mod tests {
             HudCommand::SetSoundVolume(55),
             HudCommand::PreviewSound,
             HudCommand::SetAutostart(true),
+            HudCommand::SetPersistHistory(true),
+            HudCommand::CopyHistoryItem(7),
+            HudCommand::ClearHistory,
             HudCommand::StartMicTest,
             HudCommand::StopMicTest,
             HudCommand::OpenSettings,

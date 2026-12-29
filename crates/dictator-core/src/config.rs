@@ -42,6 +42,9 @@ pub struct AppConfig {
     pub strip_trailing_period: bool,
     #[serde(default)]
     pub autostart: bool,
+    /// Keeps the dictation history in `history.json` between restarts (off: memory only).
+    #[serde(default)]
+    pub persist_history: bool,
     pub beam_size: usize,
     pub threads: usize,
     pub min_duration_ms: u32,
@@ -67,6 +70,7 @@ impl Default for AppConfig {
             strip_trailing_ellipsis: true,
             strip_trailing_period: true,
             autostart: false,
+            persist_history: false,
             beam_size: 4,
             threads: 4,
             min_duration_ms: 180,
@@ -96,6 +100,11 @@ pub fn config_path() -> PathBuf {
 /// Returns `%LOCALAPPDATA%\Dictator\replacements.toml`.
 pub fn replacements_path() -> PathBuf {
     config_dir().join("replacements.toml")
+}
+
+/// Returns `%LOCALAPPDATA%\Dictator\history.json`.
+pub fn history_path() -> PathBuf {
+    config_dir().join("history.json")
 }
 
 /// Returns `%LOCALAPPDATA%\Dictator\mascots`.
@@ -291,6 +300,7 @@ mod tests {
             strip_trailing_ellipsis: false,
             strip_trailing_period: false,
             autostart: true,
+            persist_history: true,
             beam_size: 2,
             threads: 2,
             min_duration_ms: 250,
@@ -317,6 +327,7 @@ mod tests {
         assert!(partial.strip_trailing_ellipsis);
         assert!(partial.strip_trailing_period);
         assert!(!partial.autostart);
+        assert!(!partial.persist_history);
         assert!(partial.show_live_text);
         assert_eq!(partial.beam_size, 4);
         assert_eq!(partial.insertion_mode, InsertionMode::LiveStable);

@@ -2,11 +2,11 @@ use std::ffi::c_void;
 use std::mem::size_of;
 use std::path::Path;
 use std::sync::Once;
-use std::time::Instant;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dictator_protocol::{
-    AccentColor, BubbleSize, GlassStrength, HotkeyKind, HudAnchor, HudAppearance, HudCommand,
-    HudEvent, HudSize, HudTheme, InsertionMode, LangMode, MascotKind, MascotStyle, SoundPreset,
+    AccentColor, BubbleSize, GlassStrength, HistoryEntry, HotkeyKind, HudAnchor, HudAppearance,
+    HudCommand, HudEvent, HudSize, HudTheme, InsertionMode, LangMode, MascotKind, MascotStyle, SoundPreset,
     WaveformStyle, APP_ATTRIBUTION, APP_DISPLAY_NAME,
 };
 use tiny_skia::{
@@ -49,12 +49,13 @@ use crate::window::{swizzle_rgba_to_bgra, DibCache};
 
 pub const SETTINGS_LOGICAL_W: f32 = 640.0;
 pub const SETTINGS_LOGICAL_H: f32 = 500.0;
-pub const SETTINGS_TAB_COUNT: usize = 4;
+pub const SETTINGS_TAB_COUNT: usize = 5;
 
 const TAB_DICTATION: usize = 0;
 const TAB_COMPANION: usize = 1;
 const TAB_APPEARANCE: usize = 2;
 const TAB_SYSTEM: usize = 3;
+const TAB_HISTORY: usize = 4;
 
 const SIDEBAR_W: f32 = 168.0;
 const CONTENT_X: f32 = 188.0;
@@ -65,6 +66,12 @@ const SETTINGS_TIMER_ID: usize = 21;
 const DWMWA_USE_IMMERSIVE_DARK_MODE: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(20);
 const DWMWA_WINDOW_CORNER_PREFERENCE: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(33);
 const DWMWCP_ROUND: i32 = 2;
+
+const HISTORY_ROWS_PER_PAGE: usize = 6;
+const HISTORY_LIST_Y: f32 = 128.0;
+const HISTORY_ROW_H: f32 = 48.0;
+const HISTORY_FOOTER_Y: f32 = 426.0;
+const HISTORY_COPIED_FEEDBACK: Duration = Duration::from_millis(1500);
 
 const VOLUME_SLIDER_RECT: LogicalRect = LogicalRect::new(312.0, 138.0, 250.0, 30.0);
 
@@ -130,6 +137,11 @@ pub enum SettingsControlId {
     ToggleAutostart,
     ToggleHideInFullscreen,
     OpenDataDir,
+    TogglePersistHistory,
+    CopyHistoryItem(u64),
+    HistoryPrev,
+    HistoryNext,
+    ClearHistory,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -166,6 +178,54 @@ fn clamped_pack_page(custom_pack_count: usize, custom_pack_page: usize) -> usize
     }
 }
 
+fn history_page_count(entry_count: usize) -> usize {
+    entry_count.div_ceil(HISTORY_ROWS_PER_PAGE).max(1)
+}
+
+fn clamped_history_page(entry_count: usize, page: usize) -> usize {
+    page.min(history_page_count(entry_count) - 1)
+}
+
+/// Entries shown on `page` of the History tab, top to bottom.
+fn history_page_entries(history: &[HistoryEntry], page: usize) -> &[HistoryEntry] {
+    let start = clamped_history_page(history.len(), page) * HISTORY_ROWS_PER_PAGE;
+    let end = (start + HISTORY_ROWS_PER_PAGE).min(history.len());
+    &history[start..end]
+}
+
+/// Collapses whitespace and keeps enough characters to fill one row, so that very long
+/// dictations are not measured in full on every frame.
+fn history_preview_line(text: &str) -> String {
+    const MAX_CHARS: usize = 160;
+    let mut line = String::new();
+    let mut count = 0;
+    for word in text.split_whitespace() {
+        if count > 0 {
+            line.push(' ');
+            count += 1;
+        }
+        for ch in word.chars() {
+            if count >= MAX_CHARS {
+                line.push('…');
+                return line;
+            }
+            line.push(ch);
+            count += 1;
+        }
+    }
+    line
+}
+
+fn history_age_label(now_secs: u64, timestamp_secs: u64) -> String {
+    let age = now_secs.saturating_sub(timestamp_secs);
+    match age {
+        0..=59 => "только что".to_string(),
+        60..=3_599 => format!("{} мин назад", age / 60),
+        3_600..=86_399 => format!("{} ч назад", age / 3_600),
+        _ => format!("{} дн. назад", age / 86_400),
+    }
+}
+
 fn companion_layout_metrics(custom_pack_count: usize) -> (f32, f32, f32, f32) {
     let rows = MascotKind::visible().len().max(1).div_ceil(4);
     let grid_bottom = 60.0 + (rows as f32) * 66.0 + (rows.saturating_sub(1) as f32) * 8.0;
@@ -184,10 +244,12 @@ pub fn build_settings_layout(
     tab_idx: usize,
     custom_pack_count: usize,
     custom_pack_page: usize,
+    history: &[HistoryEntry],
+    history_page: usize,
 ) -> Vec<HitTarget> {
     let mut items = Vec::with_capacity(48);
 
-    // Persistent left sidebar: 4 section items + bottom Test Animation pill
+    // Persistent left sidebar: 5 section items + bottom Test Animation pill
     for i in 0..SETTINGS_TAB_COUNT {
         items.push(HitTarget {
             rect: LogicalRect::new(12.0, 16.0 + (i as f32) * 38.0, 144.0, 34.0),
@@ -444,6 +506,35 @@ pub fn build_settings_layout(
                 });
             }
         }
+        TAB_HISTORY => {
+            items.push(HitTarget {
+                rect: LogicalRect::new(CONTENT_X + 1.0, 49.0, CONTENT_W - 2.0, 40.0),
+                id: SettingsControlId::TogglePersistHistory,
+            });
+            for (slot, entry) in history_page_entries(history, history_page).iter().enumerate() {
+                let row_y = HISTORY_LIST_Y + (slot as f32) * HISTORY_ROW_H;
+                items.push(HitTarget {
+                    rect: LogicalRect::new(508.0, row_y + 11.0, 100.0, 26.0),
+                    id: SettingsControlId::CopyHistoryItem(entry.id),
+                });
+            }
+            if history_page_count(history.len()) > 1 {
+                items.push(HitTarget {
+                    rect: LogicalRect::new(CONTENT_X, HISTORY_FOOTER_Y, 28.0, 26.0),
+                    id: SettingsControlId::HistoryPrev,
+                });
+                items.push(HitTarget {
+                    rect: LogicalRect::new(CONTENT_X + 84.0, HISTORY_FOOTER_Y, 28.0, 26.0),
+                    id: SettingsControlId::HistoryNext,
+                });
+            }
+            if !history.is_empty() {
+                items.push(HitTarget {
+                    rect: LogicalRect::new(490.0, HISTORY_FOOTER_Y, 130.0, 26.0),
+                    id: SettingsControlId::ClearHistory,
+                });
+            }
+        }
         _ => {
             // Tab 3 — Звук и система
             items.push(HitTarget {
@@ -499,6 +590,8 @@ pub struct SettingsState {
     pub sound_preset: SoundPreset,
     pub sound_volume: u8,
     pub autostart: bool,
+    pub persist_history: bool,
+    pub history: Vec<HistoryEntry>,
     pub microphone: Option<String>,
     pub show_live_text: bool,
     pub system_is_light: bool,
@@ -517,6 +610,8 @@ impl Default for SettingsState {
             sound_preset: SoundPreset::default(),
             sound_volume: 80,
             autostart: false,
+            persist_history: false,
+            history: Vec::new(),
             microphone: None,
             show_live_text: true,
             system_is_light: false,
@@ -540,6 +635,8 @@ struct SettingsWindowInner {
     active_tab: usize,
     custom_packs: Vec<String>,
     custom_pack_page: usize,
+    history_page: usize,
+    copied_history: Option<(u64, Instant)>,
     dpi_scale: f32,
     hovered: Option<SettingsControlId>,
     dragging_slider: bool,
@@ -624,6 +721,8 @@ impl SettingsWindowInner {
             self.active_tab,
             self.custom_packs.len(),
             self.custom_pack_page,
+            &self.state.history,
+            self.history_page,
         );
         let Some(hit) = layout.into_iter().find(|item| item.rect.contains(px, py)) else {
             return;
@@ -788,6 +887,26 @@ impl SettingsWindowInner {
             SettingsControlId::OpenDataDir => {
                 (self.on_action)(SettingsAction::Command(HudCommand::OpenDataDir));
             }
+            SettingsControlId::TogglePersistHistory => {
+                self.state.persist_history = !self.state.persist_history;
+                (self.on_action)(SettingsAction::Command(HudCommand::SetPersistHistory(
+                    self.state.persist_history,
+                )));
+            }
+            SettingsControlId::CopyHistoryItem(id) => {
+                self.copied_history = Some((id, Instant::now()));
+                (self.on_action)(SettingsAction::Command(HudCommand::CopyHistoryItem(id)));
+            }
+            SettingsControlId::HistoryPrev => {
+                self.history_page = self.history_page.saturating_sub(1);
+            }
+            SettingsControlId::HistoryNext => {
+                self.history_page =
+                    clamped_history_page(self.state.history.len(), self.history_page + 1);
+            }
+            SettingsControlId::ClearHistory => {
+                (self.on_action)(SettingsAction::Command(HudCommand::ClearHistory));
+            }
         }
 
         unsafe {
@@ -823,6 +942,10 @@ impl SettingsWindowInner {
             self.active_tab,
             &self.custom_packs,
             self.custom_pack_page,
+            self.history_page,
+            self.copied_history
+                .filter(|(_, at)| at.elapsed() < HISTORY_COPIED_FEEDBACK)
+                .map(|(id, _)| id),
             self.hovered,
             self.mic_test_active,
             self.mic_level,
@@ -889,6 +1012,8 @@ impl SettingsWindowController {
                     inner.custom_packs = packs;
                     inner.custom_pack_page =
                         clamped_pack_page(inner.custom_packs.len(), inner.custom_pack_page);
+                    inner.history_page =
+                        clamped_history_page(inner.state.history.len(), inner.history_page);
                     inner.last_tick = Instant::now();
                     inner.sync_dark_titlebar();
                     let _ = InvalidateRect(self.hwnd, None, false);
@@ -912,6 +1037,8 @@ impl SettingsWindowController {
             active_tab: TAB_DICTATION,
             custom_packs: packs,
             custom_pack_page: 0,
+            history_page: 0,
+            copied_history: None,
             dpi_scale: 1.0,
             hovered: None,
             dragging_slider: false,
@@ -1019,6 +1146,8 @@ impl SettingsWindowController {
             if !ptr.is_null() {
                 let inner = &mut *ptr;
                 inner.state = state.clone();
+                inner.history_page =
+                    clamped_history_page(inner.state.history.len(), inner.history_page);
                 inner.state.appearance.mascot_style = MascotStyle::Cartoon2d;
                 inner
                     .preview_dot_scope
@@ -1081,7 +1210,7 @@ pub fn render_settings_preview(out_png: &Path, dpi_scale: f32) -> Result<(), Str
     render_settings_tab_preview(0, out_png, dpi_scale)
 }
 
-/// Renders any tab (`0`, `1`, `2`, or `3`) of the Settings UI into a PNG file for verification.
+/// Renders any tab (`0` to `4`) of the Settings UI into a PNG file for verification.
 pub fn render_settings_tab_preview(
     tab_idx: usize,
     out_png: &Path,
@@ -1094,9 +1223,13 @@ pub fn render_settings_tab_preview(
     };
     let px_w = (SETTINGS_LOGICAL_W * scale).round() as u32;
     let px_h = (SETTINGS_LOGICAL_H * scale).round() as u32;
-    let state = SettingsState::default();
+    let mut state = SettingsState::default();
     let rig = MascotRig::new();
     let tab = tab_idx.min(SETTINGS_TAB_COUNT - 1);
+    if tab == TAB_HISTORY {
+        state.persist_history = true;
+        state.history = sample_history(8);
+    }
     let (mic_active, mic_lvl, mic_db, mic_peak) = if tab == TAB_SYSTEM {
         (true, 0.68, -19.2, 0.78)
     } else {
@@ -1107,6 +1240,8 @@ pub fn render_settings_tab_preview(
         tab,
         &[],
         0,
+        0,
+        None,
         None,
         mic_active,
         mic_lvl,
@@ -1130,6 +1265,31 @@ pub fn render_settings_tab_preview(
     pixmap
         .save_png(out_png)
         .map_err(|e| format!("Failed to save settings preview {}: {e}", out_png.display()))
+}
+
+/// Demo entries for previews and tests, newest first.
+fn sample_history(count: usize) -> Vec<HistoryEntry> {
+    const TEXTS: [&str; 4] = [
+        "Привет! Давай созвонимся завтра в одиннадцать и обсудим новый релиз.",
+        "Проверь, пожалуйста, последний pull request",
+        "Не забыть купить молоко, хлеб и корм для лисички",
+        "The quick brown fox jumps over the lazy dog",
+    ];
+    let now = unix_now_secs();
+    (0..count)
+        .map(|i| HistoryEntry {
+            id: (count - i) as u64,
+            text: TEXTS[i % TEXTS.len()].to_string(),
+            timestamp_secs: now.saturating_sub(40 + (i as u64).pow(3) * 900),
+        })
+        .collect()
+}
+
+fn unix_now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 struct UiPalette {
@@ -1190,6 +1350,8 @@ fn render_settings_pixmap(
     active_tab: usize,
     custom_packs: &[String],
     custom_pack_page: usize,
+    history_page: usize,
+    copied_history_id: Option<u64>,
     hovered: Option<SettingsControlId>,
     mic_test_active: bool,
     mic_level: f32,
@@ -1520,6 +1682,85 @@ fn render_settings_pixmap(
                 draw_text_line(&mut pixmap, f, "Акцент", 202.0, 436.0, 11.5, dpi_scale, pal.text, 1.0);
             }
         }
+        TAB_HISTORY => {
+            if let Some(f) = semibold {
+                draw_text_line(&mut pixmap, f, "История", CONTENT_X, 32.0, 15.5, dpi_scale, pal.text, 1.0);
+            }
+
+            // Card 1: Persistence toggle & note (y = 48..114)
+            draw_group_card(
+                &mut pixmap,
+                LogicalRect::new(CONTENT_X, 48.0, CONTENT_W, 66.0),
+                &pal,
+                dpi_scale,
+            );
+            if let Some(f) = font {
+                let note = if state.persist_history {
+                    "Хранится на этом компьютере в history.json. При выключении файл удаляется."
+                } else {
+                    "Сейчас история хранится только в памяти и исчезает при выходе."
+                };
+                let note = truncate_label_to_width(f, note, 10.0, 404.0);
+                draw_text_line(&mut pixmap, f, &note, 202.0, 102.0, 10.0, dpi_scale, pal.muted, 1.0);
+            }
+
+            // Card 2: Recent dictations, newest first
+            let entries = history_page_entries(&state.history, history_page);
+            let list_h = (entries.len().max(1) as f32) * HISTORY_ROW_H;
+            draw_group_card(
+                &mut pixmap,
+                LogicalRect::new(CONTENT_X, HISTORY_LIST_Y, CONTENT_W, list_h),
+                &pal,
+                dpi_scale,
+            );
+            for slot in 1..entries.len() {
+                let y = HISTORY_LIST_Y + (slot as f32) * HISTORY_ROW_H;
+                draw_hairline(&mut pixmap, CONTENT_X, CONTENT_X + CONTENT_W, y, &pal, dpi_scale);
+            }
+            if let Some(f) = font {
+                if entries.is_empty() {
+                    let empty = "Здесь появятся последние диктовки";
+                    let tw = measure_text_width(f, empty, 11.5);
+                    draw_text_line(
+                        &mut pixmap,
+                        f,
+                        empty,
+                        CONTENT_X + (CONTENT_W - tw) * 0.5,
+                        HISTORY_LIST_Y + HISTORY_ROW_H * 0.5 + 4.0,
+                        11.5,
+                        dpi_scale,
+                        pal.muted,
+                        1.0,
+                    );
+                }
+                let now = unix_now_secs();
+                for (slot, entry) in entries.iter().enumerate() {
+                    let y = HISTORY_LIST_Y + (slot as f32) * HISTORY_ROW_H;
+                    let line = history_preview_line(&entry.text);
+                    let line = truncate_label_to_width(f, &line, 11.5, 292.0);
+                    draw_text_line(&mut pixmap, f, &line, 202.0, y + 21.0, 11.5, dpi_scale, pal.text, 1.0);
+                    let age = history_age_label(now, entry.timestamp_secs);
+                    draw_text_line(&mut pixmap, f, &age, 202.0, y + 37.0, 10.0, dpi_scale, pal.muted, 1.0);
+                }
+                let pages = history_page_count(state.history.len());
+                if pages > 1 {
+                    let page = clamped_history_page(state.history.len(), history_page);
+                    let label = format!("{} / {pages}", page + 1);
+                    let tw = measure_text_width(f, &label, 11.0);
+                    draw_text_line(
+                        &mut pixmap,
+                        f,
+                        &label,
+                        CONTENT_X + 56.0 - tw * 0.5,
+                        HISTORY_FOOTER_Y + 17.0,
+                        11.0,
+                        dpi_scale,
+                        pal.muted,
+                        1.0,
+                    );
+                }
+            }
+        }
         _ => {
             if let Some(f) = semibold {
                 draw_text_line(&mut pixmap, f, "Звук и система", CONTENT_X, 32.0, 15.5, dpi_scale, pal.text, 1.0);
@@ -1588,7 +1829,7 @@ fn render_settings_pixmap(
     }
 
     // 4. Interactive Controls
-    let layout = build_settings_layout(tab, custom_packs.len(), custom_pack_page);
+    let layout = build_settings_layout(tab, custom_packs.len(), custom_pack_page, &state.history, history_page);
     for item in layout {
         let is_hover = hovered == Some(item.id);
         let r = item.rect;
@@ -1599,6 +1840,7 @@ fn render_settings_pixmap(
                     TAB_DICTATION => "Диктовка",
                     TAB_COMPANION => "Компаньон",
                     TAB_APPEARANCE => "Оформление",
+                    TAB_HISTORY => "История",
                     _ => "Звук и система",
                 };
                 draw_sidebar_item(
@@ -2104,6 +2346,53 @@ fn render_settings_pixmap(
                     appearance.hide_in_fullscreen,
                     is_hover,
                     (ar, ag, ab),
+                    &pal,
+                    font,
+                    dpi_scale,
+                );
+            }
+            SettingsControlId::TogglePersistHistory => {
+                draw_toggle_row(
+                    &mut pixmap,
+                    r,
+                    "Сохранять историю после перезапуска",
+                    state.persist_history,
+                    is_hover,
+                    (ar, ag, ab),
+                    &pal,
+                    font,
+                    dpi_scale,
+                );
+            }
+            SettingsControlId::CopyHistoryItem(id) => {
+                let copied = copied_history_id == Some(id);
+                draw_quiet_button(
+                    &mut pixmap,
+                    r,
+                    if copied { "Скопировано" } else { "Копировать" },
+                    copied,
+                    is_hover,
+                    appearance.accent_color,
+                    &pal,
+                    font,
+                    dpi_scale,
+                );
+            }
+            SettingsControlId::HistoryPrev
+            | SettingsControlId::HistoryNext
+            | SettingsControlId::ClearHistory => {
+                let label = match item.id {
+                    SettingsControlId::HistoryPrev => "<",
+                    SettingsControlId::HistoryNext => ">",
+                    _ => "Очистить историю",
+                };
+                draw_quiet_button(
+                    &mut pixmap,
+                    r,
+                    label,
+                    false,
+                    is_hover,
+                    appearance.accent_color,
                     &pal,
                     font,
                     dpi_scale,
@@ -2633,6 +2922,19 @@ fn draw_sidebar_icon(
                 }
             }
         }
+        TAB_HISTORY => {
+            // Minimal clock face
+            if let Some(face) = PathBuilder::from_circle(cx, cy, 5.6) {
+                pixmap.stroke_path(&face, &stroke_paint, &stroke, xform, None);
+            }
+            let mut pb = PathBuilder::new();
+            pb.move_to(cx, cy - 3.0);
+            pb.line_to(cx, cy);
+            pb.line_to(cx + 2.4, cy + 1.4);
+            if let Some(hands) = pb.finish() {
+                pixmap.stroke_path(&hands, &stroke_paint, &stroke, xform, None);
+            }
+        }
         _ => {
             // Minimal speaker cone + acoustic arc
             let mut cone = PathBuilder::new();
@@ -3119,6 +3421,8 @@ unsafe extern "system" fn settings_wnd_proc(
                 state.active_tab,
                 state.custom_packs.len(),
                 state.custom_pack_page,
+                &state.state.history,
+                state.history_page,
             )
             .into_iter()
             .find(|t| t.rect.contains(lx, ly))
@@ -3205,7 +3509,7 @@ mod tests {
     fn layout_controls_are_within_bounds_and_non_overlapping_all_tabs() {
         for tab in 0..SETTINGS_TAB_COUNT {
             for pack_count in [0usize, 2usize, 5usize] {
-                let items = build_settings_layout(tab, pack_count, 0);
+                let items = build_settings_layout(tab, pack_count, 0, &sample_history(18), 0);
                 assert!(
                     items.len() >= 8,
                     "tab {tab} with {pack_count} packs had too few items"
@@ -3245,6 +3549,54 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn history_tab_pages_through_every_entry_once() {
+        let copy_ids = |history: &[HistoryEntry], page: usize| -> Vec<u64> {
+            build_settings_layout(TAB_HISTORY, 0, 0, history, page)
+                .into_iter()
+                .filter_map(|t| match t.id {
+                    SettingsControlId::CopyHistoryItem(id) => Some(id),
+                    _ => None,
+                })
+                .collect()
+        };
+        let has = |history: &[HistoryEntry], id: SettingsControlId| {
+            build_settings_layout(TAB_HISTORY, 0, 0, history, 0)
+                .iter()
+                .any(|t| t.id == id)
+        };
+
+        let full = sample_history(18);
+        let paged: Vec<u64> = (0..history_page_count(full.len()))
+            .flat_map(|page| copy_ids(&full, page))
+            .collect();
+        assert_eq!(paged, (1..=18).rev().collect::<Vec<u64>>());
+        // A stale page index falls back to the last page.
+        assert_eq!(copy_ids(&sample_history(7), 2), [1]);
+
+        assert!(has(&full, SettingsControlId::HistoryNext));
+        assert!(!has(&sample_history(6), SettingsControlId::HistoryNext));
+        assert!(has(&sample_history(1), SettingsControlId::ClearHistory));
+        assert!(!has(&[], SettingsControlId::ClearHistory));
+        assert!(copy_ids(&[], 0).is_empty());
+    }
+
+    #[test]
+    fn history_preview_line_is_single_line_and_bounded() {
+        assert_eq!(history_preview_line("  один\nдва\t три "), "один два три");
+        assert_eq!(history_preview_line(&"ы".repeat(10_000)).chars().count(), 161);
+    }
+
+    #[test]
+    fn history_age_labels() {
+        let now = 1_700_000_000;
+        assert_eq!(history_age_label(now, now + 5), "только что");
+        assert_eq!(history_age_label(now, now - 59), "только что");
+        assert_eq!(history_age_label(now, now - 60), "1 мин назад");
+        assert_eq!(history_age_label(now, now - 7_200), "2 ч назад");
+        assert_eq!(history_age_label(now, now - 3 * 86_400), "3 дн. назад");
     }
 
     #[test]

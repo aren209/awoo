@@ -363,6 +363,7 @@ dependencies = [
  "log",
  "ringbuf",
  "serde",
+ "serde_json",
  "tinyasr",
  "toml",
  "windows 0.58.0",

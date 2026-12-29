@@ -580,6 +580,11 @@ impl WindowState {
                     self.settings_ctrl.update_mic_level(*active, *level, *db);
                     continue;
                 }
+                HudEvent::HistoryUpdate { entries } => {
+                    self.settings_state.history = entries.clone();
+                    self.settings_ctrl.sync_state(&self.settings_state);
+                    continue;
+                }
                 HudEvent::TextFlight {
                     text,
                     target_x,
@@ -636,6 +641,7 @@ impl WindowState {
                     sound_preset,
                     sound_volume,
                     autostart,
+                    persist_history,
                     microphone,
                     show_live_text,
                 } => {
@@ -653,6 +659,8 @@ impl WindowState {
                         sound_preset: *sound_preset,
                         sound_volume: *sound_volume,
                         autostart: *autostart,
+                        persist_history: *persist_history,
+                        history: std::mem::take(&mut self.settings_state.history),
                         microphone: microphone.clone(),
                         show_live_text: *show_live_text,
                         system_is_light: self.visual.system_is_light,
