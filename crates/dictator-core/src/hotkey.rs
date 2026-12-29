@@ -535,6 +535,15 @@ pub fn send_release_altgr_lctrl() {
     }
 }
 
+/// Releases the left Ctrl if Windows considers it held, and tells whether it was.
+pub(crate) fn release_lctrl_if_held() -> bool {
+    let held = unsafe { GetAsyncKeyState(i32::from(VK_LCONTROL.0)) } as u16 & 0x8000 != 0;
+    if held {
+        send_release_altgr_lctrl();
+    }
+    held
+}
+
 fn send_combo_passthrough(
     trigger_kind: HotkeyKind,
     release_altgr_lctrl: bool,
