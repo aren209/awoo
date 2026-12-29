@@ -6,14 +6,17 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+# Keep the URLs and hashes in sync with crates/dictator-app/src/downloader.rs
 $models = @(
     @{
         Name = "en-ru-uk.tzf"
-        Url  = "https://raw.githubusercontent.com/dkaraush/tinyasr/main/models/en-ru-uk.tzf.gz"
+        Url  = "https://raw.githubusercontent.com/dkaraush/tinyasr/fd5849b95a9bc7512f0c834158451aae219191fe/models/en-ru-uk.tzf.gz"
+        Sha256 = "5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53"
     },
     @{
         Name = "silero_vad.onnx"
-        Url  = "https://raw.githubusercontent.com/dkaraush/tinyasr/main/models/silero_vad.onnx.gz"
+        Url  = "https://raw.githubusercontent.com/dkaraush/tinyasr/fd5849b95a9bc7512f0c834158451aae219191fe/models/silero_vad.onnx.gz"
+        Sha256 = "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13"
     }
 )
 
@@ -47,6 +50,11 @@ foreach ($item in $models) {
         Write-Host "Downloading $($item.Url)..."
         $ProgressPreference = "SilentlyContinue"
         Invoke-WebRequest -Uri $item.Url -OutFile $gzTmp -UseBasicParsing
+
+        $actualHash = (Get-FileHash -LiteralPath $gzTmp -Algorithm SHA256).Hash
+        if ($actualHash -ne $item.Sha256) {
+            throw "SHA-256 mismatch for $($item.Name): expected $($item.Sha256), got $actualHash."
+        }
 
         Write-Host "Decompressing $($item.Name)..."
         $inStream = [System.IO.File]::OpenRead($gzTmp)
